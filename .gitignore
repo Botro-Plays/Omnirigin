@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+/hearthbank-parcel/omnirigin-forgeguard-tripo-source.glb
+/hearthbank-parcel/forgeguard.glb
+/hearthbank-parcel/forgeguard-pose-review.png
+/hearthbank-parcel/forgeguard-preview.png
+/hearthbank-parcel/preview.png

@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hearthbank Mill Crossing</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #242e2a; color: #f3eedc; font: 15px system-ui }
+  canvas { display: block; width: 100vw; height: 100dvh; touch-action: none }
+  header, nav { position: fixed; z-index: 1; background: #202620ee; border: 1px solid #88846a; padding: .75rem; border-radius: .4rem }
+  header { top: .75rem; left: .75rem; max-width: calc(100% - 1.5rem) }
+  nav { bottom: .75rem; left: .75rem; display: flex; gap: .4rem; flex-wrap: wrap; max-width: calc(100% - 1.5rem) }
+  h1 { font-size: 1.1rem; margin: 0 0 .3rem } p { margin: .2rem 0 }
+  button, a, select { color: inherit; font: inherit; background: #454d39; border: 1px solid #88846a; border-radius: .2rem; padding: .4rem .65rem; text-decoration: none; cursor: pointer }
+  button:focus-visible, a:focus-visible { outline: 2px solid #ffe5a5 }
+</style>
+<header>
+  <h1>Hearthbank Mill Crossing</h1>
+  <p id="status" role="status">Loading parcelâ€¦</p>
+  <p id="mouse-help">Drag to orbit Â· Scroll to zoom Â· Right-drag to pan</p>
+  <p id="key-help">WASD to roam Â· Q/E to descend or rise</p>
+  <p id="walk-location" hidden></p>
+</header>
+<nav aria-label="Inspection controls">
+  <button id="overview" type="button">Overview</button>
+  <button id="mill" type="button">Mill</button>
+  <button id="watercourse" type="button">Watercourse</button>
+  <button id="bridge" type="button">Bridge</button>
+  <button id="gate" type="button">Gate</button>
+  <button id="terrace" type="button">Terrace wall</button>
+  <button id="ground" type="button" title="Cycle eye-level inspection stops">Ground tour</button>
+  <button id="walk" type="button" aria-pressed="false" disabled>Walk</button>
+  <select id="walk-start" aria-label="Walk starting point" hidden>
+    <option value="gate">Gate approach</option>
+    <option value="footbridge">Mill footbridge</option>
+    <option value="upstream">Upstream crossing</option>
+  </select>
+  <select id="walk-clip" aria-label="Forgeguard animation" hidden>
+    <option value="">WASD Â· Idle / Walk</option>
+  </select>
+  <select id="shield-carry" aria-label="Shield carry" hidden>
+    <option value="auto">Automatic shield carry</option>
+    <option value="town">Town carry</option>
+    <option value="guard">Combat guard</option>
+  </select>
+  <button id="motion" type="button" aria-pressed="true">Pause animation</button>
+  <button id="wire" type="button" aria-pressed="false">Wireframe</button>
+  <a href="./hearthbank.glb" download>Parcel GLB</a>
+  <a id="character-export" href="./traveler.glb" download>Traveler GLB</a>
+  <a id="character-switch" href="?character=forgeguard">Try Forgeguard</a>
+</nav>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.185.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+  const status = document.querySelector('#status');
+  try {
+    const THREE = await import('three');
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+    const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+    const { createWalkCollision } = await import('./walk.js');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#303a32');
+    let walker;
+    const camera = new THREE.PerspectiveCamera(40, 1, .1, 200);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    document.body.append(renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.maxDistance = 110;
+    controls.minDistance = 3;
+    controls.maxPolarAngle = Math.PI * .51;
+    const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+    const heldKeys = new Set();
+    window.addEventListener('keydown', event => {
+      if (!movementKeys.has(event.code) || event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.target instanceof HTMLElement &&
+          (event.target.isContentEditable || event.target.matches('input, textarea, select'))) return;
+      event.preventDefault();
+      heldKeys.add(event.code);
+    });
+    window.addEventListener('keyup', event => heldKeys.delete(event.code));
+    window.addEventListener('blur', () => heldKeys.clear());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) heldKeys.clear();
+    });
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const movement = new THREE.Vector3();
+    const walkButton = document.querySelector('#walk');
+    const walkStart = document.querySelector('#walk-start');
+    const walkClip = document.querySelector('#walk-clip');
+    const shieldCarry = document.querySelector('#shield-carry');
+    const walkLocation = document.querySelector('#walk-location');
+    const mouseHelp = document.querySelector('#mouse-help');
+    const keyHelp = document.querySelector('#key-help');
+    const starts = {gate:[-15.9,16.1,.2],footbridge:[-3.6,5,Math.PI/2],
+                    upstream:[-7.3,-13.2,Math.PI/2]};
+    // Inner faces of the mill gate posts in build.py. The mill is on the −Z side.
+    const millGate = {z:13.2,left:-16.44,right:-13.91};
+    const focus = new THREE.Vector3();
+    const cameraOffset = new THREE.Vector3();
+    const desired = new THREE.Vector3();
+    let collision, feet, dragPointer, blocked;
+    let gateCarry;
+    let yaw = 0, elevation = .24, cameraDistance = 4.1;
+    function updateShieldCarry() {
+      if (!walker.setShieldCarry) return;
+      const carry = shieldCarry.value==='auto' ? gateCarry : shieldCarry.value;
+      walker.setShieldCarry(carry);
+      shieldCarry.options[0].textContent = gateCarry==='town' ? 'Auto · Town carry' : 'Auto · Combat guard';
+    }
+    function checkGateCrossing(previous) {
+      if (!walker.setShieldCarry) return;
+      const wasOutside = previous.z >= millGate.z;
+      const isOutside = feet.z >= millGate.z;
+      if (wasOutside===isOutside) return;
+      const fraction = (millGate.z-previous.z)/(feet.z-previous.z);
+      const crossingX = THREE.MathUtils.lerp(previous.x,feet.x,fraction);
+      if (crossingX<millGate.left || crossingX>millGate.right) return;
+      gateCarry = isOutside ? 'guard' : 'town';
+      updateShieldCarry();
+    }
+    function updateWalkCamera(delta) {
+      walker.root.position.set(feet.x,feet.y,feet.z);
+      focus.set(feet.x,feet.y+1.09,feet.z);
+      cameraOffset.set(Math.sin(yaw)*Math.cos(elevation),Math.sin(elevation),
+                       Math.cos(yaw)*Math.cos(elevation));
+      desired.copy(focus).addScaledVector(cameraOffset,4.1);
+      const clearance = collision.cameraDistance(focus,desired);
+      cameraDistance = clearance<cameraDistance ? clearance :
+        THREE.MathUtils.damp(cameraDistance,clearance,9,delta);
+      camera.position.copy(focus).addScaledVector(cameraOffset,cameraDistance);
+      camera.lookAt(focus);
+      walker.root.visible = cameraDistance>.53;
+      const location = 'X '+feet.x.toFixed(1)+' Â· Z '+feet.z.toFixed(1);
+      walkLocation.textContent = blocked ? location+' Â· Blocked by '+blocked : location;
+    }
+    function startWalk() {
+      const [x,z,heading] = starts[walkStart.value];
+      feet = collision.spawn(x,z);
+      if (!feet) return;
+      heldKeys.clear();
+      yaw = -heading;
+      elevation = .24;
+      cameraDistance = 4.1;
+      blocked = null;
+      walker.root.rotation.y = Math.PI+yaw;
+      walker.reset();
+      walkClip.value = '';
+      walkClip.hidden = !walker.clips;
+      shieldCarry.hidden = !walker.setShieldCarry;
+      gateCarry = feet.z >= millGate.z ? 'guard' : 'town';
+      updateShieldCarry();
+      controls.enabled = false;
+      walkButton.setAttribute('aria-pressed','true');
+      walkButton.textContent = 'Exit walk';
+      walkStart.hidden = walkLocation.hidden = false;
+      mouseHelp.textContent = 'Drag to orbit the character';
+      keyHelp.textContent = 'WASD to walk Â· Esc to exit';
+      updateWalkCamera(0);
+    }
+    function stopWalk() {
+      if (!feet) return;
+      feet = undefined;
+      walker.root.visible = false;
+      dragPointer = undefined;
+      heldKeys.clear();
+      controls.enabled = true;
+      walkButton.setAttribute('aria-pressed','false');
+      walkButton.textContent = 'Walk';
+      walkStart.hidden = walkLocation.hidden = true;
+      walkClip.hidden = true;
+      shieldCarry.hidden = true;
+      mouseHelp.textContent = 'Drag to orbit Â· Scroll to zoom Â· Right-drag to pan';
+      keyHelp.textContent = 'WASD to roam Â· Q/E to descend or rise';
+    }
+    walkButton.onclick = () => feet ? view(...views.overview) : startWalk();
+    walkStart.onchange = () => {
+      startWalk();
+      walkStart.blur();
+    };
+    walkClip.onchange = () => {
+      walker.select(walkClip.value);
+      walkClip.blur();
+    };
+    shieldCarry.onchange = () => {
+      updateShieldCarry();
+      shieldCarry.blur();
+    };
+    window.addEventListener('keydown',event => {
+      if (event.code==='Escape' && feet) view(...views.overview);
+    });
+    const canvas = renderer.domElement;
+    canvas.addEventListener('pointerdown',event => {
+      if (!feet || event.button!==0) return;
+      dragPointer = event.pointerId;
+      canvas.setPointerCapture(dragPointer);
+    });
+    canvas.addEventListener('pointermove',event => {
+      if (!feet || event.pointerId!==dragPointer) return;
+      yaw -= event.movementX*.003;
+      elevation = THREE.MathUtils.clamp(elevation+event.movementY*.003,-.18,.96);
+    });
+    canvas.addEventListener('lostpointercapture',() => { dragPointer = undefined; });
+    function moveCamera(delta) {
+      if (!heldKeys.size && !feet) return;
+      if (feet) forward.set(-Math.sin(yaw),0,-Math.cos(yaw));
+      else camera.getWorldDirection(forward);
+      forward.y = 0;
+      forward.normalize();
+      right.crossVectors(forward, camera.up).normalize();
+      const axis = (positive, negative) => Number(heldKeys.has(positive)) - Number(heldKeys.has(negative));
+      movement.copy(forward).multiplyScalar(axis('KeyW', 'KeyS'));
+      movement.addScaledVector(right, axis('KeyD', 'KeyA'));
+      if (feet) {
+        let traveled = 0;
+        if (movement.lengthSq() && delta>0) {
+          if (walkClip.value) {
+            walkClip.value = '';
+            walker.reset();
+          }
+          const previous = feet;
+          movement.normalize().multiplyScalar(1.8*delta);
+          const result = collision.move(feet,movement.x,movement.z);
+          feet = result.position;
+          checkGateCrossing(previous);
+          blocked = result.blocked;
+          const dx = feet.x-previous.x, dz = feet.z-previous.z;
+          traveled = Math.hypot(dx,dz);
+          if (traveled>.0001) {
+            const difference = Math.atan2(dx,dz)-walker.root.rotation.y;
+            const turn = Math.atan2(Math.sin(difference),Math.cos(difference));
+            walker.root.rotation.y += turn*(1-Math.exp(-16*delta));
+          }
+        }
+        walker.update(delta,traveled);
+        updateWalkCamera(delta);
+        return;
+      }
+      movement.y = axis('KeyE', 'KeyQ');
+      movement.normalize().multiplyScalar(9 * delta);
+      camera.position.add(movement);
+      controls.target.add(movement);
+    }
+    scene.add(new THREE.HemisphereLight(0xfff3dc, 0x858172, 2.05));
+    const sun = new THREE.DirectionalLight(0xffe6c2, 2.45);
+    sun.position.set(-16, 31, 21);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, {left:-26, right:26, top:26, bottom:-26, near:1, far:90});
+    sun.shadow.normalBias = .035;
+    scene.add(sun);
+    function view(position, target) {
+      stopWalk();
+      camera.position.set(...position);
+      controls.target.set(...target);
+      controls.update();
+    }
+    const views = {
+      overview: [[20, 30, 34], [0, 1, 0]],
+      mill: [[10, 16, 20], [-2.5, 2.3, 1]],
+      watercourse: [[12, 12, 7], [0, 1, -7]],
+      bridge: [[16, 11, 14], [4, 1, 5]],
+      gate: [[-10, 5.6, 19], [-15.2, 2.5, 13.2]],
+      terrace: [[17, 7.3, -1.6], [10.8, 3.2, -8.1]]
+    };
+    for (const [id, args] of Object.entries(views)) {
+      document.querySelector('#'+id).onclick = () => view(...args);
+    }
+    const groundStops = [
+      ['Gate approach', [-15.9,3.33,16.5], [-15.0,2.86,11.7]],
+      ['Mill entrance', [-9.9,3.13,5.0], [-6.9,2.23,.6]],
+      ['Axle and wheel', [.8,3.19,6.8], [-2.5,1.62,-2.7]],
+      ['Footbridge west', [-3.6,3.11,5.2], [6,2.38,5]],
+      ['Footbridge east', [11,3.11,5.2], [1,2.38,5]],
+      ['Terrace trail', [15.5,3.99,-5.5], [18.4,5.18,-13]],
+      ['Upstream crossing east', [9.7,5.84,-12.9], [.3,4.51,-13.2]],
+      ['Upstream crossing west', [-7.5,5.55,-13], [3.3,4.48,-13.2]],
+      ['Retaining wall', [11.8,4.13,-5.6], [10.4,3.3,-8.2]],
+      ['Ore spur', [18.7,4.61,-6.8], [21,4.3,-9]],
+    ];
+    let groundStop = 0;
+    document.querySelector('#ground').onclick = event => {
+      const [name, position, target] = groundStops[groundStop];
+      view(position, target);
+      event.currentTarget.textContent = 'Ground tour Â· '+name;
+      groundStop = (groundStop+1)%groundStops.length;
+    };
+    view(...views.overview);
+    function resize() {
+      const { innerWidth, innerHeight } = window;
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight, false);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+    const forgeguard = new URLSearchParams(location.search).get('character')==='forgeguard';
+    const characterFile = forgeguard ? './forgeguard-tripo-animations.glb' : './traveler.glb';
+    if (forgeguard) {
+      const exportLink = document.querySelector('#character-export');
+      exportLink.href = characterFile;
+      exportLink.textContent = 'Forgeguard Â· 16-clip GLB';
+      const switchLink = document.querySelector('#character-switch');
+      switchLink.href = './inspect.html';
+      switchLink.textContent = 'Try Traveler';
+    }
+    const loader = new GLTFLoader();
+    const [gltf,traveler] = await Promise.all([
+      loader.loadAsync('./hearthbank.glb'),loader.loadAsync(characterFile)
+    ]);
+    if (forgeguard) {
+      const {createTripoAnimationPlayer}=await import('./tripo-animation-player.js');
+      walker=createTripoAnimationPlayer(traveler);
+      for(const name of walker.clips) walkClip.add(new Option(name.replaceAll('_',' '),name));
+    } else {
+      const travelerMixer = new THREE.AnimationMixer(traveler.scene);
+      const idle = travelerMixer.clipAction(THREE.AnimationClip.findByName(traveler.animations,'Idle'));
+      const walk = travelerMixer.clipAction(THREE.AnimationClip.findByName(traveler.animations,'Walk'));
+      const stride = traveler.parser.json.asset.extras?.walkCycleMeters ??
+        traveler.scene.children.find(child => child.userData.walkCycleMeters)?.userData.walkCycleMeters;
+      if (!(stride>0)) throw new Error('Character has no walk-cycle distance.');
+      let walking = 0;
+      walker = {
+        root:traveler.scene,
+        reset() {
+          walking = 0;
+          idle.reset().setEffectiveWeight(1).play();
+          walk.reset().setEffectiveWeight(0).play();
+          walk.paused = true;
+          travelerMixer.update(0);
+        },
+        update(delta, distance) {
+          walking = THREE.MathUtils.damp(walking,Number(distance>1e-4),15,delta);
+          idle.setEffectiveWeight(1-walking);
+          walk.setEffectiveWeight(walking);
+          walk.time = (walk.time+distance*walk.getClip().duration/stride)%walk.getClip().duration;
+          travelerMixer.update(delta);
+        },
+      };
+    }
+    walker.root.traverse(object => {
+      if (!object.isMesh) return;
+      object.castShadow = object.receiveShadow = true;
+      if (object.isSkinnedMesh) object.frustumCulled = false;
+    });
+    walker.root.visible = false;
+    scene.add(walker.root);
+    const materials = new Set();
+    const flow = new Map();
+    let triangles = 0;
+    gltf.scene.traverse(object => {
+      if (!object.isMesh) return;
+      object.castShadow = !['Stream', 'Wheel wake'].includes(object.material.name);
+      object.receiveShadow = true;
+      materials.add(object.material);
+      if (object.material.name === 'Stream') flow.set(object.material.map, .17);
+      triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+    });
+    scene.add(gltf.scene);
+    collision = createWalkCollision(gltf.scene);
+    walkButton.disabled = false;
+    const mixer = new THREE.AnimationMixer(gltf.scene);
+    for (const clip of gltf.animations) mixer.clipAction(clip).play();
+    const motion = document.querySelector('#motion');
+    let playing = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function updateMotionButton() {
+      motion.setAttribute('aria-pressed', String(playing));
+      motion.textContent = playing ? 'Pause animation' : 'Play animation';
+    }
+    motion.onclick = () => {
+      playing = !playing;
+      updateMotionButton();
+    };
+    updateMotionButton();
+    document.querySelector('#wire').onclick = function () {
+      const enabled = this.getAttribute('aria-pressed') !== 'true';
+      this.setAttribute('aria-pressed', String(enabled));
+      for (const material of materials) material.wireframe = enabled;
+    };
+    let lastFrame;
+    renderer.setAnimationLoop(time => {
+      const delta = lastFrame === undefined ? 0 : Math.min((time-lastFrame)/1000, .05);
+      lastFrame = time;
+      if (playing) {
+        mixer.update(delta);
+        for (const [texture, speed] of flow) {
+          texture.offset.y = (texture.offset.y-delta*speed)%1;
+        }
+        for (const material of materials) {
+          if (material.name === 'Wheel wake') {
+            material.opacity = .75+.20*Math.cos(mixer.time*Math.PI*2/1.2);
+          }
+        }
+      }
+      moveCamera(delta);
+      if (!feet) controls.update();
+      renderer.render(scene, camera);
+    });
+    status.textContent = triangles.toLocaleString() + ' triangles Â· Animated mill and stream';
+  } catch (error) {
+    status.textContent = 'Preview could not load. Open it through a local HTTP server. See the console for details.';
+    console.error(error);
+  }
+</script>
+</html>
