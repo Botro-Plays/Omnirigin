@@ -6,11 +6,21 @@
 
 Omnirigin is an original, browser-first MMORPG in development. Each home realm has its own classes, maps, currency, and rare resources. Players level up by hunting monsters, gather materials through activities such as mining and fishing, and meet players from other realms on shared maps for trade and designated PvP.
 
-Mountain and Celestial are the first two realms in design. The browser client uses Three.js and WebGL. Packaged desktop, Android, and iOS builds are project goals.
+Mountain and Celestial are the first two realms in design, with six classes each. The game will let players choose skill paths as they rank up, collect and craft gear, and trade goods found only in their home realm. Future realm releases can add classes, maps, resources, and economies to the same game.
 
-## Play the Hearthbank prototype
+## Game development
 
-Hearthbank Mill Crossing is a single-player test parcel for terrain, character scale, animation, and collision. Multiplayer, progression, trading, and combat skills are still in design. The prototype runs locally and requires a WebGL 2 browser and internet access to load Three.js from jsDelivr.
+The launch target is a live MMORPG hosted on our VPS. The browser is the primary platform, using Three.js and WebGL. Packaged desktop, Android, and iOS clients are also planned.
+
+The [proposed project structure](PROJECT_STRUCTURE.md) covers the game client, online server, realm content, art assets, and platform packaging. The first game implementation milestone is a connected slice where players can enter a realm, see each other move, and reconnect to a saved character. Progression, combat, gathering, inventories, cross-realm trade, and PvP are part of the wider game.
+
+## VPS hosting
+
+Omnirigin is planned for the Docker VPS shared with PT on WoC and TAGA. The deployment plan is to give Omnirigin its own Docker Compose project, with its own services, persistent data volumes, and hostname. The existing proxy, network, ports, storage, and available capacity need to be checked before wiring up the stack. Omnirigin has yet to be deployed.
+
+## Hearthbank asset test
+
+`hearthbank-parcel/` is a sandbox for evaluating AI-assisted asset creation and integration. It exercises terrain, character scale, animation, and collision. To inspect the parcel, use a WebGL 2 browser with internet access to load Three.js from jsDelivr.
 
 From the repository root, serve the parcel with Python 3. On Windows, use `py` in place of `python` if needed.
 
